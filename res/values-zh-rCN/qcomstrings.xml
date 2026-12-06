@@ -189,6 +189,7 @@
   <string name="pref_camera_contrast_entry_level10">10 级</string>
   <!-- Saturation -->
   <string name="pref_camera_saturation_title">饱和度</string>
+  <string name="pref_camera_brightness_title">亮度</string>
   <string name="pref_camera_saturation_entry_level0">0 级</string>
   <string name="pref_camera_saturation_entry_level1">1 级</string>
   <string name="pref_camera_saturation_entry_level2">2 级</string>
@@ -210,6 +211,10 @@
   <string name="pref_camera_jpegquality_entry_3">85% (超精细)</string>
   <string name="pref_camera_jpegquality_entry_4">95%</string>
   <string name="pref_camera_jpegquality_entry_5">100%</string>
+  <!-- Camera2 质量档位（55/85/100 三档） -->
+  <string name="pref_camera2_jpegquality_entry_0">55%</string>
+  <string name="pref_camera2_jpegquality_entry_1">85% (精细)</string>
+  <string name="pref_camera2_jpegquality_entry_2">100%</string>
   <!-- Histogram -->
   <string name="pref_camera_histogram_title">直方图</string>
   <!-- Auto scene detection -->

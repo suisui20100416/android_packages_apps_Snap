@@ -212,8 +212,7 @@ public class PhotoMenu extends MenuController
                 CameraSettings.KEY_AE_BRACKET_HDR,
                 CameraSettings.KEY_MANUAL_EXPOSURE,
                 CameraSettings.KEY_MANUAL_WB,
-                CameraSettings.KEY_MANUAL_FOCUS,
-                SettingsManager.KEY_CAMERA2
+                CameraSettings.KEY_MANUAL_FOCUS
         };
 
         initSwitchItem(CameraSettings.KEY_CAMERA_ID, mFrontBackSwitcher);
@@ -1206,11 +1205,6 @@ public class PhotoMenu extends MenuController
         }
 
         super.onSettingChanged(pref);
-        if (same(pref, SettingsManager.KEY_CAMERA2, "enable")) {
-            mActivity.onModuleSelected(ModuleSwitcher.CAPTURE_MODULE_INDEX);
-        } else if (notSame(pref, SettingsManager.KEY_CAMERA2, "enable")) {
-            mActivity.onModuleSelected(ModuleSwitcher.PHOTO_MODULE_INDEX);
-        }
     }
 
     public int getOrientation() {

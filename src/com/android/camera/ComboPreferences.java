@@ -263,6 +263,15 @@ public class ComboPreferences implements
             } else {
                 mEditorLocal.putString(key, value);
             }
+            // Camera2 模块（CaptureModule/SettingsManager）与 HAL1 模块
+            // （PhotoModule/VideoModule）使用不同的 camera id key，但都存
+            // 在 global prefs。同步两者，避免在拍照模式选前摄、切到视频
+            // 模式却打开后摄。
+            if (CameraSettings.KEY_CAMERA_ID.equals(key)) {
+                mEditorGlobal.putString(SettingsManager.KEY_CAMERA_ID, value);
+            } else if (SettingsManager.KEY_CAMERA_ID.equals(key)) {
+                mEditorGlobal.putString(CameraSettings.KEY_CAMERA_ID, value);
+            }
             return this;
         }
 

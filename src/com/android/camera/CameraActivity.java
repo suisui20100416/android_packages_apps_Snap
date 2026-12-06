@@ -1431,7 +1431,10 @@ public class CameraActivity extends Activity
             mSecureCamera = intent.getBooleanExtra(SECURE_CAMERA_EXTRA, false);
         }
 
-        mCursor = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null, null, null);
+        // CM_AGS_W09: 原实现在主线程查询整个图片库（mCursor 后续未使用，
+        // 仅在 onDestroy 关闭），媒体扫描期间会被阻塞数秒，导致 Activity
+        // pause timeout（相机启动后立即退出）。该查询无实际用途，移除。
+        mCursor = null;
 
         if (mSecureCamera) {
             // Change the window flags so that secure camera can show when locked

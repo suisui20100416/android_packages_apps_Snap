@@ -105,6 +105,17 @@ public class SettingsManager implements ListMenu.SettingsListener {
             "pref_camera2_video_time_lapse_frame_interval_key";
     public static final String KEY_FACE_DETECTION = "pref_camera2_facedetection_key";
     public static final String KEY_AUTO_VIDEOSNAP_SIZE = "pref_camera2_videosnap_key";
+    // CM_AGS_W09: Camera2 模式补齐的相机参数设置项
+    public static final String KEY_ANTIBANDING = "pref_camera2_antibanding_key";
+    public static final String KEY_SHARPNESS = "pref_camera2_sharpness_key";
+    public static final String KEY_CONTRAST = "pref_camera2_contrast_key";
+    public static final String KEY_SATURATION = "pref_camera2_saturation_key";
+    public static final String KEY_AUTOEXPOSURE = "pref_camera2_autoexposure_key";
+    public static final String KEY_BRIGHTNESS = "pref_camera2_brightness_key";
+    public static final String KEY_TIMER_SOUND = "pref_camera2_timer_sound_key";
+    // 全局偏好 key（ComboPreferences.isGlobal 已包含），与 HAL1 共用
+    public static final String KEY_POWER_SHUTTER = "pref_power_shutter";
+    public static final String KEY_MAX_BRIGHTNESS = "pref_max_brightness";
     private static final String TAG = "SnapCam_SettingsManager";
 
     private static SettingsManager sInstance;
@@ -142,7 +153,11 @@ public class SettingsManager implements ListMenu.SettingsListener {
                         monoOnly = characteristics.get(CaptureModule.MetaDataMonoOnlyKey);
                     }catch(Exception e) {
                     }
-                    if (monoOnly == 1) {
+                    // 华为官方 HAL（camera.msm8937.so）未提供 CM 私有的
+                    // mono camera metadata key，CameraCharacteristics.get()
+                    // 返回 null；原代码直接拆箱比较会在 Snap 启动时抛
+                    // NullPointerException（SettingsManager.java:145）。
+                    if (monoOnly != null && monoOnly == 1) {
                         CaptureModule.MONO_ID = i;
                         mIsMonoCameraPresent = true;
                     }
@@ -380,7 +395,13 @@ public class SettingsManager implements ListMenu.SettingsListener {
     }
 
     public boolean isCamera2On() {
-        return mPreferences.getString(KEY_CAMERA2, "disable").equals("enable");
+        // AGS-W09 适配：默认启用 Camera2（HAL3）拍照模块。
+        // 注意默认参数不能依赖 XML 的 defaultValue——isCamera2On() 在
+        // PreferenceGroup 初始化（写入默认值）之前就会被调用。
+        // CM_AGS_W09: 固定返回 true —— 设置菜单已移除「Camera2 模式」
+        // 开关，且 CameraActivity 的模块选择只依赖本方法，禁止切换到
+        // HAL1（AGS-W09 的 HAL1 路径存在已知缺陷），防止误操作。
+        return true;
     }
 
     public String getValue(String key) {
@@ -552,6 +573,11 @@ public class SettingsManager implements ListMenu.SettingsListener {
     private void buildExposureCompensation(int cameraId) {
         Range<Integer> range = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AE_COMPENSATION_RANGE);
+        // 华为 HAL1 shim 可能不提供曝光补偿相关 key
+        if (range == null) {
+            removePreference(mPreferenceGroup, KEY_EXPOSURE);
+            return;
+        }
         int max = range.getUpper();
         int min = range.getLower();
         if (min == 0 && max == 0) {
@@ -561,6 +587,10 @@ public class SettingsManager implements ListMenu.SettingsListener {
         ListPreference pref = mPreferenceGroup.findPreference(KEY_EXPOSURE);
         Rational rational = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AE_COMPENSATION_STEP);
+        if (rational == null || pref == null) {
+            removePreference(mPreferenceGroup, KEY_EXPOSURE);
+            return;
+        }
         double step = rational.doubleValue();
         int increment = 1;
         while ((max - min) / increment > 10) {
@@ -718,8 +748,9 @@ public class SettingsManager implements ListMenu.SettingsListener {
     private List<String> getSupportedPictureSize(int cameraId) {
         StreamConfigurationMap map = mCharacteristics.get(cameraId).get(
                 CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        Size[] sizes = map.getOutputSizes(ImageFormat.JPEG);
         List<String> res = new ArrayList<>();
+        if (map == null) return res;
+        Size[] sizes = map.getOutputSizes(ImageFormat.JPEG);
         if (sizes != null) {
             for (int i = 0; i < sizes.length; i++) {
                 res.add(sizes[i].toString());
@@ -739,20 +770,25 @@ public class SettingsManager implements ListMenu.SettingsListener {
     public Size[] getSupportedOutputSize(int cameraId, int format) {
         StreamConfigurationMap map = mCharacteristics.get(cameraId).get(
                 CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) return null;
         return map.getOutputSizes(format);
     }
 
     public Size[] getSupportedOutputSize(int cameraId, Class cl) {
         StreamConfigurationMap map = mCharacteristics.get(cameraId).get(
                 CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) return null;
         return map.getOutputSizes(cl);
     }
 
     private List<String> getSupportedVideoSize(int cameraId) {
         StreamConfigurationMap map = mCharacteristics.get(cameraId).get(
                 CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        Size[] sizes = map.getOutputSizes(MediaRecorder.class);
         List<String> res = new ArrayList<>();
+        if (map == null) return res;
+        Size[] sizes = map.getOutputSizes(MediaRecorder.class);
+        // 华为 HAL1 shim 可能不提供视频尺寸
+        if (sizes == null) return res;
         for (int i = 0; i < sizes.length; i++) {
             res.add(sizes[i].toString());
         }
@@ -763,6 +799,8 @@ public class SettingsManager implements ListMenu.SettingsListener {
         int[] flashModes = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AE_AVAILABLE_MODES);
         List<String> modes = new ArrayList<>();
+        // 华为 HAL1 shim 可能不提供该 key
+        if (flashModes == null) return modes;
         for (int i = 0; i < flashModes.length; i++) {
             if (flashModes[i] == CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE) {
                 modes.add("disable");
@@ -777,6 +815,8 @@ public class SettingsManager implements ListMenu.SettingsListener {
         int[] whiteBalanceModes = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AWB_AVAILABLE_MODES);
         List<String> modes = new ArrayList<>();
+        // 华为 HAL1 shim 可能不提供该 key
+        if (whiteBalanceModes == null) return modes;
         for (int mode : whiteBalanceModes) {
             modes.add("" + mode);
         }
@@ -790,8 +830,11 @@ public class SettingsManager implements ListMenu.SettingsListener {
         modes.add("0"); // need special case handle for auto scene mode
         if (mIsMonoCameraPresent) modes.add(SCENE_MODE_DUAL_STRING); // need special case handle for dual mode
         if (OptizoomFilter.isSupportedStatic()) modes.add(SCENE_MODE_OPTIZOOM_INT + ""); // need special case handle for dual mode
-        for (int mode : sceneModes) {
-            modes.add("" + mode);
+        // 华为 HAL1 shim 可能不提供该 key
+        if (sceneModes != null) {
+            for (int mode : sceneModes) {
+                modes.add("" + mode);
+            }
         }
         return modes;
     }
@@ -800,6 +843,8 @@ public class SettingsManager implements ListMenu.SettingsListener {
         int[] flashModes = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AE_AVAILABLE_MODES);
         List<String> modes = new ArrayList<>();
+        // 华为 HAL1 shim 可能不提供该 key
+        if (flashModes == null) return modes;
         for (int mode : flashModes) {
             modes.add("" + mode);
         }
@@ -814,6 +859,8 @@ public class SettingsManager implements ListMenu.SettingsListener {
         int[] flashModes = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .CONTROL_AVAILABLE_EFFECTS);
         List<String> modes = new ArrayList<>();
+        // 华为 HAL1 shim 可能不提供该 key
+        if (flashModes == null) return modes;
         for (int mode : flashModes) {
             modes.add("" + mode);
         }
@@ -823,10 +870,15 @@ public class SettingsManager implements ListMenu.SettingsListener {
     private List<String> getSupportedIso(int cameraId) {
         Range<Integer> range = mCharacteristics.get(cameraId).get(CameraCharacteristics
                 .SENSOR_INFO_SENSITIVITY_RANGE);
-        int max = range.getUpper();
-        int value = 50;
         List<String> supportedIso = new ArrayList<>();
         supportedIso.add("auto");
+        if (range == null) {
+            // 华为 HAL1 shim 的 CameraCharacteristics 不提供
+            // SENSOR_INFO_SENSITIVITY_RANGE，只保留 auto。
+            return supportedIso;
+        }
+        int max = range.getUpper();
+        int value = 50;
         while (value <= max) {
             if (range.contains(value)) {
                 supportedIso.add("" + value);
@@ -912,6 +964,9 @@ public class SettingsManager implements ListMenu.SettingsListener {
 
     private JSONObject getDependencyMapForKey(String key) {
         if (mDependency == null) return null;
+        // CM_AGS_W09: 没有依赖定义的 key（如新增设置项）直接返回，
+        // 避免不必要的 JSONException 堆栈噪音。
+        if (!mDependency.has(key)) return null;
         try {
             return mDependency.getJSONObject(key);
         } catch (JSONException e) {

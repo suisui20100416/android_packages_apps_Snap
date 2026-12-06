@@ -52,12 +52,22 @@ public class SettingTranslation {
         }
         VIDEO_ENCODER_TABLE.put("h265", h265);
         VIDEO_ENCODER_TABLE.put("mpeg-4-sp", MediaRecorder.VideoEncoder.MPEG_4_SP);
+        // 设置项 entryValues 用的是 "m4v"（见 pref_camera_videoencoder_entryvalues），
+        // 与 SettingTranslation 原来的 "mpeg-4-sp" 不一致，补别名，
+        // 否则该选项会被 filterUnsupportedOptions 过滤掉。
+        VIDEO_ENCODER_TABLE.put("m4v", MediaRecorder.VideoEncoder.MPEG_4_SP);
         VIDEO_ENCODER_TABLE.put("vp8", MediaRecorder.VideoEncoder.VP8);
 
         AUDIO_ENCODER_TABLE.put("aac", MediaRecorder.AudioEncoder.AAC);
         AUDIO_ENCODER_TABLE.put("aac-eld", MediaRecorder.AudioEncoder.AAC_ELD);
         AUDIO_ENCODER_TABLE.put("amr-nb", MediaRecorder.AudioEncoder.AMR_NB);
         AUDIO_ENCODER_TABLE.put("amr-wb", MediaRecorder.AudioEncoder.AMR_WB);
+        // 同理：pref_camera_audioencoder_entryvalues 用的是 "amrnb"/"amrwb"，
+        // 没有连字符。缺别名时只剩 aac 一个受支持项，整个 preference 会被
+        // 移除，KEY_AUDIO_ENCODER 取值为 null → -1 → MediaRecorder 抛
+        // "Invalid audio encoder"，录像必失败。
+        AUDIO_ENCODER_TABLE.put("amrnb", MediaRecorder.AudioEncoder.AMR_NB);
+        AUDIO_ENCODER_TABLE.put("amrwb", MediaRecorder.AudioEncoder.AMR_WB);
         AUDIO_ENCODER_TABLE.put("default", MediaRecorder.AudioEncoder.DEFAULT);
         AUDIO_ENCODER_TABLE.put("he-aac", MediaRecorder.AudioEncoder.HE_AAC);
         AUDIO_ENCODER_TABLE.put("vorbis", MediaRecorder.AudioEncoder.VORBIS);

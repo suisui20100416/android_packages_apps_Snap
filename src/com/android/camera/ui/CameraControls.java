@@ -252,6 +252,20 @@ public class CameraControls extends RotatableLayout {
 
         Rect shutter = new Rect();
         center(mShutter, l, t, r, b, orientation, rotation, shutter);
+        // CaptureModule（Camera2）也用这套 controls 布局：video_button 与
+        // shutter 同时可见，原先位置完全重叠会把快门挡住（红色录制图标
+        // 在上层）。上面统一 layout 到全屏后必须重新居中，且竖屏时把录制
+        // 按钮右移一个快门宽度，避免遮挡拍照快门。
+        if (mVideoShutter != null && mVideoShutter != mShutter) {
+            Rect videoRect = new Rect();
+            center(mVideoShutter, l, t, r, b, orientation, rotation, videoRect);
+            if (rotation == 0) {
+                int dx = videoRect.width() + 20;
+                videoRect.offset(dx, 0);
+            }
+            mVideoShutter.layout(videoRect.left, videoRect.top,
+                    videoRect.right, videoRect.bottom);
+        }
         mSize = (int) (Math.max(shutter.right - shutter.left, shutter.bottom - shutter.top) * 1.2f);
         center(mBackgroundView, l, t, r + mInsets.right, b + mInsets.bottom,
                 orientation, rotation, new Rect());

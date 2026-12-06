@@ -180,6 +180,16 @@ public class CameraUtil {
     }
 
     public static int getNumSnapsPerShutter(Parameters params) {
+        // 华为官方 HAL（camera.msm8937.so）在 HDR 场景下把
+        // num-snaps-per-shutter/num-jpegs-per-shutter 声明为 3，但 HDR 的
+        // 3 帧实际由 HAL/daemon 内部合成，只回调 1 次 JPEG。Snap 按参数
+        // 等待 3 次 JPEG 回调会永久停留在 SNAPSHOT_IN_PROGRESS，下一次按
+        // 快门被 capture() 直接忽略（表现为拍照后再次拍摄长时间卡顿）。
+        // 用华为私有参数 hw-nice-food-supported 识别该 HAL，HDR 按单帧处理。
+        if (Parameters.SCENE_MODE_HDR.equals(params.get("scene-mode"))
+                && params.get("hw-nice-food-supported") != null) {
+            return 1;
+        }
         String numJpegs = params.get("num-jpegs-per-shutter");
         if (!TextUtils.isEmpty(numJpegs)) {
             return Integer.valueOf(numJpegs);

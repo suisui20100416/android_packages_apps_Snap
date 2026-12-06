@@ -80,13 +80,6 @@
         camera:title="@string/pref_camera_savepath_title"/>
 
     <ListPreference
-        camera:defaultValue="@string/pref_camera2_camera2_default"
-        camera:entries="@array/pref_camera2_camera2_entries"
-        camera:entryValues="@array/pref_camera2_camera2_entryvalues"
-        camera:key="pref_camera2_camera2_key"
-        camera:title="@string/pref_camera2_camera2_title"/>
-
-    <ListPreference
         camera:defaultValue="@string/pref_camera2_mono_only_default"
         camera:entries="@array/pref_camera2_mono_only_entries"
         camera:entryValues="@array/pref_camera2_mono_only_entryvalues"
@@ -160,6 +153,88 @@
         camera:key="pref_camera2_exposure_key"
         camera:singleIcon="@drawable/ic_settings_exposure"
         camera:title="@string/pref_exposure_title"/>
+
+    <!-- CM_AGS_W09: Camera2 模式补齐的相机参数（标准 Camera2 key，或经
+         legacy shim 透传华为 HAL1 vendor 参数） -->
+    <IconListPreference
+        camera:defaultValue="continuous-picture"
+        camera:entries="@array/pref_camera2_focusmode_entries"
+        camera:entryValues="@array/pref_camera2_focusmode_entryvalues"
+        camera:key="pref_camera2_focusmode_key"
+        camera:singleIcon="@drawable/ic_settings_focus"
+        camera:title="@string/pref_camera_focusmode_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_antibanding_default"
+        camera:entries="@array/pref_camera2_antibanding_entries"
+        camera:entryValues="@array/pref_camera2_antibanding_entryvalues"
+        camera:key="pref_camera2_antibanding_key"
+        camera:singleIcon="@drawable/ic_settings_antibanding"
+        camera:title="@string/pref_camera_antibanding_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_autoexposure_default"
+        camera:entries="@array/pref_camera_autoexposure_entries"
+        camera:entryValues="@array/pref_camera_autoexposure_entryvalues"
+        camera:key="pref_camera2_autoexposure_key"
+        camera:singleIcon="@drawable/ic_settings_auto_exposure"
+        camera:title="@string/pref_camera_autoexposure_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_sharpness_default"
+        camera:entries="@array/pref_camera_sharpness_entries"
+        camera:entryValues="@array/pref_camera_multilevel_sharpness_entryvalues"
+        camera:key="pref_camera2_sharpness_key"
+        camera:singleIcon="@drawable/ic_settings_sharpness"
+        camera:title="@string/pref_camera_sharpness_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_contrast_default"
+        camera:entries="@array/pref_camera_contrast_entries"
+        camera:entryValues="@array/pref_camera_multilevel_entryvalues"
+        camera:key="pref_camera2_contrast_key"
+        camera:singleIcon="@drawable/ic_settings_contrast"
+        camera:title="@string/pref_camera_contrast_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_saturation_default"
+        camera:entries="@array/pref_camera_saturation_entries"
+        camera:entryValues="@array/pref_camera_multilevel_entryvalues"
+        camera:key="pref_camera2_saturation_key"
+        camera:singleIcon="@drawable/ic_settings_saturation"
+        camera:title="@string/pref_camera_saturation_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_brightness_default"
+        camera:entries="@array/pref_camera2_brightness_entries"
+        camera:entryValues="@array/pref_camera2_brightness_entryvalues"
+        camera:key="pref_camera2_brightness_key"
+        camera:singleIcon="@drawable/ic_settings_exposure"
+        camera:title="@string/pref_camera_brightness_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_timer_sound_default"
+        camera:entries="@array/pref_switch_entries"
+        camera:entryValues="@array/pref_switch_entryvalues"
+        camera:key="pref_camera2_timer_sound_key"
+        camera:singleIcon="@drawable/ic_settings_duration"
+        camera:title="@string/pref_camera_timer_sound_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_power_shutter_default"
+        camera:entries="@array/pref_switch_entries"
+        camera:entryValues="@array/pref_switch_entryvalues"
+        camera:key="pref_power_shutter"
+        camera:singleIcon="@drawable/ic_settings_powershutter"
+        camera:title="@string/pref_camera_power_shutter_title"/>
+
+    <IconListPreference
+        camera:defaultValue="@string/pref_camera_max_brightness_default"
+        camera:entries="@array/pref_switch_entries"
+        camera:entryValues="@array/pref_switch_entryvalues"
+        camera:key="pref_max_brightness"
+        camera:singleIcon="@drawable/ic_settings_bright_screen"
+        camera:title="@string/pref_camera_max_brightness_title"/>
 
     <IconListPreference
         camera:defaultValue="@string/pref_camera_iso_default"

@@ -93,11 +93,26 @@ public class CaptureUI implements
             SettingsManager.KEY_LONGSHOT,
             SettingsManager.KEY_EXPOSURE,
             SettingsManager.KEY_WHITE_BALANCE,
-            SettingsManager.KEY_CAMERA2,
+            // CM_AGS_W09: 移除 Camera2 模式开关，禁止误关闭 Camera2
+            // （AGS-W09 的 HAL1 路径存在已知缺陷，默认且固定走 Camera2）。
             SettingsManager.KEY_MAKEUP,
             SettingsManager.KEY_FACE_DETECTION,
             SettingsManager.KEY_VIDEO_FLASH_MODE,
-            SettingsManager.KEY_VIDEO_QUALITY
+            SettingsManager.KEY_VIDEO_QUALITY,
+            // CM_AGS_W09: Camera2 模式补齐的相机参数
+            SettingsManager.KEY_FOCUS_MODE,
+            SettingsManager.KEY_ANTIBANDING,
+            SettingsManager.KEY_AUTOEXPOSURE,
+            SettingsManager.KEY_SHARPNESS,
+            SettingsManager.KEY_CONTRAST,
+            SettingsManager.KEY_SATURATION,
+            SettingsManager.KEY_BRIGHTNESS,
+            SettingsManager.KEY_TIMER_SOUND,
+            SettingsManager.KEY_POWER_SHUTTER,
+            SettingsManager.KEY_MAX_BRIGHTNESS,
+            // CM_AGS_W09: 常用项从开发者菜单上移到主菜单
+            SettingsManager.KEY_NOISE_REDUCTION,
+            SettingsManager.KEY_DIS
     };
     String[] mDeveloperKeys = new String[]{
             SettingsManager.KEY_REDEYE_REDUCTION,
@@ -105,8 +120,6 @@ public class CaptureUI implements
             SettingsManager.KEY_CLEARSIGHT,
             SettingsManager.KEY_MONO_PREVIEW,
             SettingsManager.KEY_MPO,
-            SettingsManager.KEY_NOISE_REDUCTION,
-            SettingsManager.KEY_DIS,
             SettingsManager.KEY_VIDEO_ENCODER,
             SettingsManager.KEY_AUDIO_ENCODER,
             SettingsManager.KEY_VIDEO_TIME_LAPSE_FRAME_INTERVAL,

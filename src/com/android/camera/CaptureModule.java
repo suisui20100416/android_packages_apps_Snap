@@ -175,11 +175,30 @@ public class CaptureModule implements CameraModule, PhotoController,
     public static CaptureRequest.Key<int[]> JpegCropRectKey =
             new CaptureRequest.Key<>("org.codeaurora.qcamera3.jpeg_encode_crop.rect",
                     int[].class);
+    // CM_AGS_W09: 华为 HAL1 vendor 参数透传 key。legacy HAL1 shim 的
+    // LegacyRequestMapper 会把它们转换成 Camera1 参数（sharpness/
+    // contrast/saturation/auto-exposure），供 Camera2 模式补齐设置项。
+    // 注意：必须使用华为 HAL 已注册的 vendor tag（否则 CameraMetadata
+    // 的 tag 表找不到会抛 IllegalArgumentException）；constrastValue
+    // 的拼写是华为原始 tag 名。
+    public static final CaptureRequest.Key<Byte> SnapcamSharpnessKey =
+            new CaptureRequest.Key<>("com.huawei.capture.metadata.sharpnessValue", Byte.class);
+    public static final CaptureRequest.Key<Byte> SnapcamContrastKey =
+            new CaptureRequest.Key<>("com.huawei.capture.metadata.constrastValue", Byte.class);
+    public static final CaptureRequest.Key<Byte> SnapcamSaturationKey =
+            new CaptureRequest.Key<>("com.huawei.capture.metadata.saturationValue", Byte.class);
+    public static final CaptureRequest.Key<Byte> SnapcamMeteringKey =
+            new CaptureRequest.Key<>("com.huawei.capture.metadata.meteringMode", Byte.class);
+    public static final CaptureRequest.Key<Byte> SnapcamBrightnessKey =
+            new CaptureRequest.Key<>("com.huawei.capture.metadata.brightnessValue", Byte.class);
     public static CameraCharacteristics.Key<Byte> MetaDataMonoOnlyKey =
             new CameraCharacteristics.Key<>("org.codeaurora.qcamera3.sensor_meta_data.is_mono_only",
                     Byte.class);
     private boolean[] mTakingPicture = new boolean[MAX_NUM_CAM];
     private int mControlAFMode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+    // CM_AGS_W09: 用户在设置中选择的对焦模式；触摸对焦期间
+    // mControlAFMode 临时为 AUTO，取消后恢复为该值。
+    private int mUserAFMode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
     private int mLastResultAFState = -1;
     private Rect[] mCropRegion = new Rect[MAX_NUM_CAM];
     private boolean mAutoFocusRegionSupported;
@@ -195,6 +214,8 @@ public class CaptureModule implements CameraModule, PhotoController,
     private boolean[] mCameraOpened = new boolean[MAX_NUM_CAM];
     private CameraDevice[] mCameraDevice = new CameraDevice[MAX_NUM_CAM];
     private String[] mCameraId = new String[MAX_NUM_CAM];
+    // camera 打开重试计数（切模块时旧相机异步释放会短暂打不开）
+    private int mCameraOpenRetries = 0;
     private CaptureUI mUI;
     private CameraActivity mActivity;
     private List<Integer> mCameraIdList;
@@ -248,6 +269,11 @@ public class CaptureModule implements CameraModule, PhotoController,
     private int[] mLockRequestHashCode = new int[MAX_NUM_CAM];
     private final Handler mHandler = new MainHandler();
     private CameraCaptureSession mCurrentSession;
+    // 会话代次：每次创建/关闭会话自增。createCaptureSession 的回调
+    // 可能延迟（实测可达数秒），期间若已经创建了更新的会话，旧回调
+    // 再对已关闭会话 setRepeatingRequest/capture 会抛
+    // "Session has been closed" 崩溃；用代次丢弃过期回调。
+    private int mCaptureSessionGeneration = 0;
     private Size mPreviewSize;
     private Size mPictureSize;
     private Size mVideoPreviewSize;
@@ -484,6 +510,36 @@ public class CaptureModule implements CameraModule, PhotoController,
         public void onError(CameraDevice cameraDevice, int error) {
             int id = Integer.parseInt(cameraDevice.getId());
             Log.e(TAG, "onError " + id + " " + error);
+            if (error == CameraDevice.StateCallback.ERROR_CAMERA_DEVICE) {
+                // 华为 HAL1 shim 在预览开始约 1.7 秒后上报 DAEMON DIED，
+                // Camera2 框架转成 ERROR_CAMERA_DEVICE；实测 daemon 并未
+                // 退出、HAL 帧流继续输出，是误报。忽略该错误，避免关闭
+                // 相机并退出界面（否则 Camera2 模式完全不可用）。
+                Log.w(TAG, "ignore spurious ERROR_CAMERA_DEVICE");
+                return;
+            }
+            if (error == CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE) {
+                // 从 VideoModule 切到 CaptureModule 时，旧相机的 HAL
+                // release 是异步的，立即 open 会报 MAX_CAMERAS_IN_USE
+                // （本机每个 camera resource cost=100，同时只能开一个）。
+                // 稍等后重试，不要直接退出。
+                Log.w(TAG, "camera " + id + " busy, retry open");
+                cameraDevice.close();
+                mCameraDevice[id] = null;
+                mCameraOpenCloseLock.release();
+                mCamerasOpened = false;
+                if (!mPaused) {
+                    mCameraHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!mPaused) {
+                                openCamera(id);
+                            }
+                        }
+                    }, 800);
+                }
+                return;
+            }
             cameraDevice.close();
             mCameraDevice[id] = null;
             mCameraOpenCloseLock.release();
@@ -721,7 +777,20 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     private void createSession(final int id) {
         if (mPaused || !mCameraOpened[id] || !mSurfaceReady) return;
+        // 录像会话期间 surface 重建会触发 onPreviewUIReady，不能再建
+        // 预览会话，否则会把正在录制的会话顶掉（表现为录像只有一两帧）。
+        if (mIsRecordingVideo) {
+            Log.d(TAG, "createSession " + id + ": recording, skip");
+            return;
+        }
+        if (mCaptureSession[id] != null) {
+            // 两个 SurfaceView 的 surfaceCreated 都会回调
+            // onPreviewUIReady -> createSessions，避免重复建会话。
+            Log.d(TAG, "createSession " + id + ": already exists, skip");
+            return;
+        }
         Log.d(TAG, "createSession " + id);
+        final int sessionGeneration = ++mCaptureSessionGeneration;
         List<Surface> list = new LinkedList<Surface>();
         try {
             Surface surface = getPreviewSurfaceForSession(id);
@@ -735,7 +804,12 @@ public class CaptureModule implements CameraModule, PhotoController,
 
                         @Override
                         public void onConfigured(CameraCaptureSession cameraCaptureSession) {
-                            if (mPaused || null == mCameraDevice[id]) {
+                            if (sessionGeneration != mCaptureSessionGeneration
+                                    || mPaused || null == mCameraDevice[id]) {
+                                // 过期回调（会话已被更新/关闭）：直接关掉，
+                                // 不能再对它做任何操作。
+                                Log.d(TAG, "ignore stale session callback " + id);
+                                cameraCaptureSession.close();
                                 return;
                             }
                             // When the session is ready, we start displaying the preview.
@@ -752,7 +826,7 @@ public class CaptureModule implements CameraModule, PhotoController,
                                 // Finally, we start displaying the camera preview.
                                 // for cases where we are in dual mode with mono preview off,
                                 // don't set repeating request for mono
-                                if(id == MONO_ID && !canStartMonoPreview()) {
+                                if (isBackCamera() && id == MONO_ID && !canStartMonoPreview()) {
                                     mCaptureSession[id].capture(mPreviewRequestBuilder[id]
                                             .build(), mCaptureCallback, mCameraHandler);
                                 } else {
@@ -770,6 +844,10 @@ public class CaptureModule implements CameraModule, PhotoController,
                         @Override
                         public void onConfigureFailed(CameraCaptureSession cameraCaptureSession) {
                             Log.e(TAG, "cameracapturesession - onConfigureFailed");
+                            if (sessionGeneration != mCaptureSessionGeneration) {
+                                Log.d(TAG, "ignore stale configure failure " + id);
+                                return;
+                            }
                             new AlertDialog.Builder(mActivity)
                                     .setTitle("Camera Initialization Failed")
                                     .setMessage("Closing SnapdragonCamera")
@@ -787,6 +865,12 @@ public class CaptureModule implements CameraModule, PhotoController,
                         @Override
                         public void onClosed(CameraCaptureSession session) {
                             Log.d(TAG, "cameracapturesession - onClosed");
+                            if (mCaptureSession[id] == session) {
+                                mCaptureSession[id] = null;
+                            }
+                            if (mCurrentSession == session) {
+                                mCurrentSession = null;
+                            }
                         }
                     };
 
@@ -826,7 +910,7 @@ public class CaptureModule implements CameraModule, PhotoController,
         applyAFRegions(mPreviewRequestBuilder[id], id);
         applyAERegions(mPreviewRequestBuilder[id], id);
         try {
-            if(id == MONO_ID && !canStartMonoPreview()) {
+            if (isBackCamera() && id == MONO_ID && !canStartMonoPreview()) {
                 mCaptureSession[id].capture(mPreviewRequestBuilder[id]
                         .build(), mCaptureCallback, mCameraHandler);
             } else {
@@ -944,6 +1028,11 @@ public class CaptureModule implements CameraModule, PhotoController,
             warningToast("Camera is not ready yet to take a picture.");
             return;
         }
+        // CM_AGS_W09: 相机会话尚未建立时点击对焦会触发 NPE（崩溃）。
+        if (null == mCaptureSession[id]) {
+            Log.w(TAG, "autoFocusTrigger: capture session not ready, ignore");
+            return;
+        }
         try {
             CaptureRequest.Builder builder = mCameraDevice[id].createCaptureRequest(CameraDevice
                     .TEMPLATE_PREVIEW);
@@ -991,6 +1080,12 @@ public class CaptureModule implements CameraModule, PhotoController,
                 warningToast("Camera is not ready yet to take a picture.");
                 return;
             }
+            // CM_AGS_W09: 相机会话未建立时拍照会触发 NPE（崩溃）。
+            if (null == mCaptureSession[id]) {
+                Log.w(TAG, "captureStillPicture: capture session not ready, ignore");
+                warningToast("Camera is not ready yet to take a picture.");
+                return;
+            }
 
             final boolean csEnabled = isClearSightOn();
             CaptureRequest.Builder captureBuilder;
@@ -1004,7 +1099,10 @@ public class CaptureModule implements CameraModule, PhotoController,
 
             captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, CameraUtil.getJpegRotation(id, mOrientation));
             captureBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-            captureBuilder.addTarget(getPreviewSurface(id));
+            // 华为 HAL1 shim 下，snapshot 请求同时带 preview target 会与 HAL
+            // 的 buffer divert 竞态（同样帧被 divert 两次 → "frame id
+            // reverse" → HW ERROR/DAEMON DIED），这里只保留 JPEG 输出。
+            // captureBuilder.addTarget(getPreviewSurface(id));
             captureBuilder.set(CaptureRequest.CONTROL_AF_MODE, mControlAFMode);
             captureBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
             applySettingsForCapture(captureBuilder, id);
@@ -1029,6 +1127,14 @@ public class CaptureModule implements CameraModule, PhotoController,
                                                 CaptureRequest request,
                                                 CaptureFailure result) {
                         Log.d(TAG, "captureStillPicture onCaptureFailed: " + id);
+                        // CM_AGS_W09: HAL 拍照超时/失败（JPEG 回调未返回时 legacy
+                        // shim 4 秒后 failAll）必须恢复预览与快门，否则会永久
+                        // 卡在“快门禁用、预览不定格”的状态。
+                        try {
+                            unlockFocus(id);
+                        } catch (Exception e) {
+                            Log.e(TAG, "onCaptureFailed: unlockFocus failed", e);
+                        }
                     }
 
                     @Override
@@ -1364,6 +1470,11 @@ public class CaptureModule implements CameraModule, PhotoController,
      */
     private void unlockFocus(int id) {
         Log.d(TAG, "unlockFocus " + id);
+        // CM_AGS_W09: 会话/设备未就绪时直接返回，避免 NPE 崩溃。
+        if (null == mCameraDevice[id] || null == mCaptureSession[id]) {
+            Log.w(TAG, "unlockFocus: camera/session not ready, skip");
+            return;
+        }
         try {
             CaptureRequest.Builder builder = mCameraDevice[id].createCaptureRequest(CameraDevice
                     .TEMPLATE_PREVIEW);
@@ -1373,9 +1484,9 @@ public class CaptureModule implements CameraModule, PhotoController,
             applySettingsForUnlockFocus(builder, id);
             mCaptureSession[id].capture(builder.build(), mCaptureCallback, mCameraHandler);
             mState[id] = STATE_PREVIEW;
-            mControlAFMode = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+            mControlAFMode = mUserAFMode;
             setAFModeToPreview(id, mControlAFMode);
-            if(id == MONO_ID && !canStartMonoPreview()) {
+            if (isBackCamera() && id == MONO_ID && !canStartMonoPreview()) {
                 mCaptureSession[id].capture(mPreviewRequestBuilder[id]
                         .build(), mCaptureCallback, mCameraHandler);
             } else {
@@ -1391,10 +1502,16 @@ public class CaptureModule implements CameraModule, PhotoController,
             });
         } catch (CameraAccessException e) {
             e.printStackTrace();
+        } catch (Exception e) {
+            Log.e(TAG, "unlockFocus failed", e);
         }
     }
 
     private Size parsePictureSize(String value) {
+        // 华为 HAL1 shim 下部分设置项会被过滤，getValue 可能返回 null。
+        if (value == null || value.indexOf('x') < 0) {
+            return new Size(1280, 720);
+        }
         int indexX = value.indexOf('x');
         int width = Integer.parseInt(value.substring(0, indexX));
         int height = Integer.parseInt(value.substring(indexX + 1));
@@ -1406,6 +1523,8 @@ public class CaptureModule implements CameraModule, PhotoController,
      */
     private void closeCamera() {
         Log.d(TAG, "closeCamera");
+        // 作废所有尚未回调的 createCaptureSession 回调。
+        mCaptureSessionGeneration++;
         if(mPostProcessor != null) {
             mPostProcessor.onClose();
         }
@@ -1514,6 +1633,8 @@ public class CaptureModule implements CameraModule, PhotoController,
     private void applyCommonSettings(CaptureRequest.Builder builder, int id) {
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
         builder.set(CaptureRequest.CONTROL_AF_MODE, mControlAFMode);
+        applyAntibanding(builder);
+        applyVendorParams(builder);
         applyFaceDetection(builder);
         applyFlash(builder, id);
         applyWhiteBalance(builder);
@@ -1522,6 +1643,91 @@ public class CaptureModule implements CameraModule, PhotoController,
         applyColorEffect(builder);
         applySceneMode(builder);
         applyZoom(builder, id);
+    }
+
+    /** CM_AGS_W09: 设置中的对焦模式 -> Camera2 AF_MODE。 */
+    private int afModeFromSettings() {
+        String value = mSettingsManager.getValue(SettingsManager.KEY_FOCUS_MODE);
+        if (value == null) return CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+        switch (value) {
+            case "auto":
+                return CameraMetadata.CONTROL_AF_MODE_AUTO;
+            case "continuous-video":
+                return CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+            case "macro":
+                return CameraMetadata.CONTROL_AF_MODE_MACRO;
+            case "fixed":
+                return CameraMetadata.CONTROL_AF_MODE_OFF;
+            case "continuous-picture":
+            default:
+                return CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+        }
+    }
+
+    /** CM_AGS_W09: 防闪烁。标准 Camera2 key，legacy shim 转 HAL1 antibanding。 */
+    private void applyAntibanding(CaptureRequest.Builder builder) {
+        String value = mSettingsManager.getValue(SettingsManager.KEY_ANTIBANDING);
+        if (value == null) return;
+        int mode;
+        switch (value) {
+            case "50hz":
+                mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ;
+                break;
+            case "60hz":
+                mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ;
+                break;
+            case "off":
+                mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF;
+                break;
+            default:
+                mode = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO;
+                break;
+        }
+        builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, mode);
+    }
+
+    /**
+     * CM_AGS_W09: 华为 HAL1 vendor 参数透传（锐度/对比度/饱和度/测光）。
+     * 由 framework LegacyRequestMapper 转换为 Camera1
+     * sharpness/contrast/saturation/auto-exposure 参数。
+     */
+    private void applyVendorParams(CaptureRequest.Builder builder) {
+        setIntVendorParam(builder, SettingsManager.KEY_SHARPNESS, SnapcamSharpnessKey);
+        setIntVendorParam(builder, SettingsManager.KEY_CONTRAST, SnapcamContrastKey);
+        setIntVendorParam(builder, SettingsManager.KEY_SATURATION, SnapcamSaturationKey);
+        setIntVendorParam(builder, SettingsManager.KEY_BRIGHTNESS, SnapcamBrightnessKey);
+        String metering = mSettingsManager.getValue(SettingsManager.KEY_AUTOEXPOSURE);
+        if (metering != null) {
+            builder.set(SnapcamMeteringKey, (byte) meteringModeToInt(metering));
+        }
+    }
+
+    private void setIntVendorParam(CaptureRequest.Builder builder, String prefKey,
+            CaptureRequest.Key<Byte> vendorKey) {
+        String value = mSettingsManager.getValue(prefKey);
+        if (value == null) return;
+        try {
+            builder.set(vendorKey, (byte) Integer.parseInt(value));
+        } catch (NumberFormatException e) {
+            Log.w(TAG, "invalid value for " + prefKey + ": " + value);
+        }
+    }
+
+    /** 与华为 HAL1 auto-exposure-values 的顺序保持一致。 */
+    private int meteringModeToInt(String value) {
+        switch (value) {
+            case "center-weighted":
+                return 1;
+            case "spot-metering":
+                return 2;
+            case "center-weighted-adv":
+                return 3;
+            case "spot-metering-adv":
+                return 4;
+            case "frame-average":
+            default:
+                return 0;
+        }
     }
 
     /**
@@ -1588,18 +1794,51 @@ public class CaptureModule implements CameraModule, PhotoController,
         }
         Log.d(TAG, "openCamera " + id);
         CameraManager manager;
+        boolean lockAcquired = false;
         try {
             manager = (CameraManager) mActivity.getSystemService(Context.CAMERA_SERVICE);
             mCameraId[id] = manager.getCameraIdList()[id];
             if (!mCameraOpenCloseLock.tryAcquire(5000, TimeUnit.MILLISECONDS)) {
                 Log.d(TAG, "Time out waiting to lock camera opening.");
-                throw new RuntimeException("Time out waiting to lock camera opening");
+                return;
             }
+            lockAcquired = true;
             manager.openCamera(mCameraId[id], mStateCallback, mCameraHandler);
+            mCameraOpenRetries = 0;
         } catch (CameraAccessException e) {
             e.printStackTrace();
+            if (lockAcquired) {
+                mCameraOpenCloseLock.release();
+            }
         } catch (InterruptedException e) {
             e.printStackTrace();
+            if (lockAcquired) {
+                mCameraOpenCloseLock.release();
+            }
+        } catch (IllegalArgumentException | SecurityException e) {
+            // cameraserver 刚重启 / 旧客户端尚未清理时，legacy shim 可能
+            // 同步抛 "Bad argument passed to camera service"。重试几次，
+            // 不允许异常把 CameraBackground 线程炸掉。
+            Log.e(TAG, "openCamera failed: " + e);
+            if (lockAcquired) {
+                mCameraOpenCloseLock.release();
+            }
+            if (mCameraOpenRetries < 3 && !mPaused) {
+                mCameraOpenRetries++;
+                mCameraHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!mPaused) {
+                            openCamera(id);
+                        }
+                    }
+                }, 1000);
+            } else {
+                mCameraOpenRetries = 0;
+                if (mActivity != null) {
+                    mActivity.finish();
+                }
+            }
         }
     }
 
@@ -1678,6 +1917,13 @@ public class CaptureModule implements CameraModule, PhotoController,
     @Override
     public void onResumeAfterSuper() {
         Log.d(TAG, "onResume " + getCameraMode());
+        // CM_AGS_W09: 电源键快门 / 最大亮度（与 HAL1 模块共用全局偏好）
+        ComboPreferences globalPrefs = ComboPreferences.get(mActivity);
+        if (globalPrefs == null) {
+            globalPrefs = new ComboPreferences(mActivity);
+        }
+        mActivity.initPowerShutter(globalPrefs);
+        mActivity.initMaxBrightness(globalPrefs);
         initializeValues();
         mUI.setPreviewSize(mPreviewSize.getWidth(), mPreviewSize.getHeight());;
         mUI.showSurfaceView();
@@ -1766,11 +2012,23 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // CM_AGS_W09: 电源键快门开启时消费电源键（避免锁屏/关机），
+        // 实际拍照在 onKeyUp 执行。
+        if (keyCode == KeyEvent.KEYCODE_POWER && CameraActivity.mPowerShutter
+                && !CameraUtil.hasCameraKey()) {
+            return true;
+        }
         return false;
     }
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        // CM_AGS_W09: 电源键快门
+        if (keyCode == KeyEvent.KEYCODE_POWER && CameraActivity.mPowerShutter
+                && !CameraUtil.hasCameraKey() && mFirstTimeInitialized) {
+            onShutterButtonClick();
+            return true;
+        }
         return false;
     }
 
@@ -1859,7 +2117,11 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     @Override
     public void onSingleTapUp(View view, int x, int y) {
-        if (mPaused || !mCamerasOpened || !mFirstTimeInitialized || !mAutoFocusRegionSupported
+        // CM_AGS_W09: 前摄为固定对焦（max-num-focus-areas=0），但支持
+        // AE 区域测光（max-num-metering-areas=10）。入口只要求 AE 区域
+        // 能力，点击仍显示对焦框；不支持 AF 的相机在
+        // triggerFocusAtPoint 中只做测光、跳过 AF 触发。
+        if (mPaused || !mCamerasOpened || !mFirstTimeInitialized
                 || !mAutoExposureRegionSupported || !isTouchToFocusAllowed()) {
             return;
         }
@@ -2065,7 +2327,30 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     private void updatePictureSize() {
         String pictureSize = mSettingsManager.getValue(SettingsManager.KEY_PICTURE_SIZE);
-        mPictureSize = parsePictureSize(pictureSize);
+        if (pictureSize == null) {
+            // CM 的 capture_preferences 没有为 picture size 提供 entries，
+            // SettingsManager 返回 null；此时选 HAL 支持的最大 4:3 JPEG
+            // 尺寸（这台设备为 2592x1944），与 HAL1 普通拍照一致，
+            // 否则华为 HAL 的 Davinci 后处理在 1280x720 下不会完成 JPEG。
+            Size[] jpegSizes = mSettingsManager.getSupportedOutputSize(
+                    getMainCameraId(), ImageFormat.JPEG);
+            Size best = null;
+            if (jpegSizes != null) {
+                for (Size s : jpegSizes) {
+                    float r = (float) s.getWidth() / s.getHeight();
+                    if (Math.abs(r - 4f / 3f) < 0.02f
+                            && (best == null || s.getWidth() > best.getWidth())) {
+                        best = s;
+                    }
+                }
+                if (best == null && jpegSizes.length > 0) {
+                    best = jpegSizes[0];
+                }
+            }
+            mPictureSize = (best != null) ? best : new Size(1280, 720);
+        } else {
+            mPictureSize = parsePictureSize(pictureSize);
+        }
         Point screenSize = new Point();
         mActivity.getWindowManager().getDefaultDisplay().getSize(screenSize);
         Size[] prevSizes = mSettingsManager.getSupportedOutputSize(getMainCameraId(),
@@ -2143,12 +2428,18 @@ public class CaptureModule implements CameraModule, PhotoController,
             mPreviewBuilder.addTarget(mMediaRecorder.getSurface());
             surfaces.add(mVideoSnapshotImageReader.getSurface());
 
+            final int recordGeneration = ++mCaptureSessionGeneration;
             mCameraDevice[cameraId].createCaptureSession(surfaces, new CameraCaptureSession
                     .StateCallback() {
 
                 @Override
                 public void onConfigured(CameraCaptureSession cameraCaptureSession) {
                     Log.d(TAG, "StartRecordingVideo session onConfigured");
+                    if (recordGeneration != mCaptureSessionGeneration) {
+                        Log.d(TAG, "ignore stale recording session " + cameraId);
+                        cameraCaptureSession.close();
+                        return;
+                    }
                     mCurrentSession = cameraCaptureSession;
                     try {
                         setUpVideoCaptureRequestBuilder(mPreviewBuilder);
@@ -2156,7 +2447,15 @@ public class CaptureModule implements CameraModule, PhotoController,
                     } catch (CameraAccessException e) {
                         e.printStackTrace();
                     }
-                    mMediaRecorder.start();
+                    try {
+                        mMediaRecorder.start();
+                    } catch (RuntimeException e) {
+                        // 编码器初始化失败/状态非法：不能把异常抛到
+                        // CameraHandler 线程（会直接 crash），回到预览。
+                        Log.e(TAG, "MediaRecorder.start failed: " + e);
+                        abortRecordingVideo(cameraId, e);
+                        return;
+                    }
                     mUI.getFocusRing().stopFocusAnimations();
                     mUI.resetPauseButton();
                     mRecordingTotalTime = 0L;
@@ -2167,13 +2466,52 @@ public class CaptureModule implements CameraModule, PhotoController,
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession cameraCaptureSession) {
-                    Toast.makeText(mActivity, "Video Failed", Toast.LENGTH_SHORT).show();
+                    abortRecordingVideo(cameraId,
+                            new RuntimeException("video capture session configure failed"));
                 }
             }, null);
         } catch (CameraAccessException e) {
-            e.printStackTrace();
+            abortRecordingVideo(cameraId, e);
         } catch (IOException e) {
-            e.printStackTrace();
+            abortRecordingVideo(cameraId, e);
+        } catch (RuntimeException e) {
+            abortRecordingVideo(cameraId, e);
+        }
+    }
+
+    /**
+     * 录像启动失败（档位缺失、编码器不可用、会话配置失败等）后的兜底：
+     * startRecordingVideo 在配置前已经 closePreviewSession()，不重建预览
+     * 的话相机会停在最后一帧/黑屏，表现为"第一帧后画面定格"。这里恢复
+     * MediaRecorder 与预览会话，并还原 UI。
+     */
+    private void abortRecordingVideo(int cameraId, Exception e) {
+        Log.e(TAG, "startRecordingVideo failed: " + e);
+        Toast.makeText(mActivity, "Video Failed", Toast.LENGTH_SHORT).show();
+        closePreviewSession();
+        mIsRecordingVideo = false;
+        mMediaRecorderPausing = false;
+        mUI.showRecordingUI(false);
+        if (mMediaRecorder != null) {
+            try {
+                mMediaRecorder.reset();
+            } catch (RuntimeException re) {
+                Log.e(TAG, "reset media recorder failed", re);
+            }
+        }
+        if (mVideoFilename != null) {
+            File f = new File(mVideoFilename);
+            if (f.exists() && f.length() == 0 && f.delete()) {
+                Log.v(TAG, "Empty video file deleted: " + mVideoFilename);
+            }
+        }
+        mUI.showUIafterRecording();
+        boolean changed = mUI.setPreviewSize(mPreviewSize.getWidth(), mPreviewSize.getHeight());
+        if (changed) {
+            mUI.hideSurfaceView();
+            mUI.showSurfaceView(); // surfaceCreated 回调里会重建 session
+        } else if (!mPaused && mCameraOpened[cameraId] && mSurfaceReady) {
+            createSession(cameraId);
         }
     }
 
@@ -2315,20 +2653,46 @@ public class CaptureModule implements CameraModule, PhotoController,
     private void stopRecordingVideo(int cameraId) {
         Log.d(TAG, "stopRecordingVideo " + cameraId);
 
+        boolean wasRecording = mIsRecordingVideo;
+        mIsRecordingVideo = false;
+        mMediaRecorderPausing = false;
+        mHandler.removeMessages(UPDATE_RECORD_TIME);
+
         // Stop recording
         closePreviewSession();
-        mMediaRecorder.stop();
-        mMediaRecorder.reset();
-
-        saveVideo();
+        boolean saved = false;
+        if (mMediaRecorder != null && wasRecording) {
+            try {
+                mMediaRecorder.stop();
+                saved = true;
+            } catch (RuntimeException e) {
+                // 编码器报错/start 未成功时 stop() 会抛
+                // IllegalStateException（华为 HAL 录像失败后常见）。
+                // 这里吞掉异常并丢弃空文件，否则会从 onPause /
+                // 模块切换路径把 App 直接带崩。
+                Log.e(TAG, "stopRecordingVideo failed, discard video", e);
+            }
+            try {
+                mMediaRecorder.reset();
+            } catch (RuntimeException e) {
+                Log.e(TAG, "reset media recorder failed", e);
+            }
+        }
+        if (saved) {
+            saveVideo();
+        } else if (mVideoFilename != null) {
+            File f = new File(mVideoFilename);
+            if (f.exists() && f.length() == 0 && f.delete()) {
+                Log.v(TAG, "Empty video file deleted: " + mVideoFilename);
+            }
+        }
 
         mUI.showRecordingUI(false);
-        mIsRecordingVideo = false;
         boolean changed = mUI.setPreviewSize(mPreviewSize.getWidth(), mPreviewSize.getHeight());
         if (changed) {
             mUI.hideSurfaceView();
-            mUI.showSurfaceView();
-        } else {
+            mUI.showSurfaceView(); // surfaceCreated 回调里会重建 session
+        } else if (!mPaused && mCameraOpened[cameraId] && mSurfaceReady) {
             createSession(cameraId);
         }
         mUI.showUIafterRecording();
@@ -2336,9 +2700,17 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     private void closePreviewSession() {
         Log.d(TAG, "closePreviewSession");
-        if (mCurrentSession != null) {
-            mCurrentSession.close();
-            mCurrentSession = null;
+        CameraCaptureSession session = mCurrentSession;
+        mCurrentSession = null;
+        if (session != null) {
+            // 让所有尚未回调的 createCaptureSession 回调失效。
+            mCaptureSessionGeneration++;
+            session.close();
+        }
+        for (int i = 0; i < MAX_NUM_CAM; i++) {
+            if (mCaptureSession[i] == session) {
+                mCaptureSession[i] = null;
+            }
         }
     }
 
@@ -2405,18 +2777,51 @@ public class CaptureModule implements CameraModule, PhotoController,
         mCurrentVideoValues = null;
     }
 
+    /**
+     * 取指定档位的 CamcorderProfile；若该档位缺失，依次回退到
+     * HIGH/720P/LOW。CM 的 media_profiles.xml 曾只有 qvga/timelapseqcif，
+     * 前端 1080p/720p 档位全部缺失，CamcorderProfile.get 会抛
+     * RuntimeException 把录像直接打死。
+     */
+    private CamcorderProfile getCamcorderProfile(int cameraId, int quality) {
+        int[] candidates = { quality, CamcorderProfile.QUALITY_HIGH,
+                CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_LOW };
+        for (int candidate : candidates) {
+            if (CamcorderProfile.hasProfile(cameraId, candidate)) {
+                if (candidate != quality) {
+                    Log.w(TAG, "CamcorderProfile " + quality + " missing, fallback to "
+                            + candidate);
+                }
+                return CamcorderProfile.get(cameraId, candidate);
+            }
+        }
+        return CamcorderProfile.get(cameraId, quality);
+    }
+
     private void setUpMediaRecorder(int cameraId) throws IOException {
         Log.d(TAG, "setUpMediaRecorder");
         String videoSize = mSettingsManager.getValue(SettingsManager.KEY_VIDEO_QUALITY);
-        int size = CameraSettings.VIDEO_QUALITY_TABLE.get(videoSize);
+        Integer mappedQuality = CameraSettings.VIDEO_QUALITY_TABLE.get(videoSize);
+        // preference 被过滤掉时 getValue 返回 null，VIDEO_QUALITY_TABLE.get(null)
+        // 也是 null，直接拆箱会 NPE。缺省用 HIGH。
+        int size = (mappedQuality != null) ? mappedQuality : CamcorderProfile.QUALITY_HIGH;
         if (mCaptureTimeLapse)
             size = CameraSettings.getTimeLapseQualityFor(size);
-        mProfile = CamcorderProfile.get(cameraId, size);
+        mProfile = getCamcorderProfile(cameraId, size);
 
-        mProfile.videoCodec = SettingTranslation
+        // 设置项可能因为 filterUnsupportedOptions 只剩一个候选而被整项移除
+        // （getValue 返回 null）。此时保留 profile 自带的编码器，不要把
+        // NOT_FOUND(-1) 传给 MediaRecorder（会抛 IllegalArgumentException）。
+        int videoEncoder = SettingTranslation
                 .getVideoEncoder(mSettingsManager.getValue(SettingsManager.KEY_VIDEO_ENCODER));
-        mProfile.audioCodec = SettingTranslation
+        if (videoEncoder != SettingTranslation.NOT_FOUND) {
+            mProfile.videoCodec = videoEncoder;
+        }
+        int audioEncoder = SettingTranslation
                 .getAudioEncoder(mSettingsManager.getValue(SettingsManager.KEY_AUDIO_ENCODER));
+        if (audioEncoder != SettingTranslation.NOT_FOUND) {
+            mProfile.audioCodec = audioEncoder;
+        }
 
         int outputFormat = MediaRecorder.OutputFormat.MPEG_4;
 
@@ -2463,9 +2868,15 @@ public class CaptureModule implements CameraModule, PhotoController,
         if (getCameraMode() == DUAL_MODE) return;
         if (mIsRecordingVideo) {
             stopRecordingVideo(getMainCameraId());
-        } else {
-            startRecordingVideo(getMainCameraId());
+            return;
         }
+        // AGS-W09 没有真正的 HAL3：Camera2 走 AOSP HAL1 shim，而
+        // MediaRecorder surface 在 legacy shim 里作为 conversion surface
+        // 处理，实测只能收到 1 帧（录像文件无画面）。VideoModule 的
+        // API1 录像走 HAL 原生 video 流 + 高通硬件编码器，已验证可用，
+        // 因此拍照界面的红按钮统一切到视频模块，不在 CaptureModule 内
+        // 直接录。
+        mActivity.onModuleSelected(ModuleSwitcher.VIDEO_MODULE_INDEX);
     }
 
     @Override
@@ -2488,7 +2899,9 @@ public class CaptureModule implements CameraModule, PhotoController,
                 mUI.cancelCountDown();
             }
             if (seconds > 0) {
-                mUI.startCountDown(seconds, true);
+                // CM_AGS_W09: 是否在倒计时最后 3 秒播放提示音
+                String sound = mSettingsManager.getValue(SettingsManager.KEY_TIMER_SOUND);
+                mUI.startCountDown(seconds, !"off".equals(sound));
             } else {
                 if (mPostProcessor.isFilterOn() && mPostProcessor.isItBusy()) {
                     warningToast("It's still busy processing previous scene mode request.");
@@ -2545,9 +2958,12 @@ public class CaptureModule implements CameraModule, PhotoController,
     private void estimateJpegFileSize() {
     String quality = mSettingsManager.getValue(SettingsManager
             .KEY_JPEG_QUALITY);
-        int[] ratios = mActivity.getResources().getIntArray(R.array.jpegquality_compression_ratio);
+        // CM_AGS_W09: 使用 Camera2 自己的质量档位与压缩比数组，避免与
+        // HAL1 的 6 档数组错位（Camera2 只有 55/85/100 三档）。
+        int[] ratios = mActivity.getResources().getIntArray(
+                R.array.pref_camera2_jpegquality_compression_ratio);
         String[] qualities = mActivity.getResources().getStringArray(
-                R.array.pref_camera_jpegquality_entryvalues);
+                R.array.pref_camera2_jpegquality_entryvalues);
         int ratio = 0;
         for (int i = ratios.length - 1; i >= 0; --i) {
             if (qualities[i].equals(quality)) {
@@ -2612,6 +3028,11 @@ public class CaptureModule implements CameraModule, PhotoController,
     }
 
     private void initializePreviewConfiguration(int id) {
+        // CM_AGS_W09: 每次（重新）建立预览时按设置刷新用户对焦模式。
+        mUserAFMode = afModeFromSettings();
+        if (mState[id] != STATE_WAITING_TOUCH_FOCUS) {
+            mControlAFMode = mUserAFMode;
+        }
         mPreviewRequestBuilder[id].set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest
                 .CONTROL_AF_TRIGGER_IDLE);
         applyCommonSettings(mPreviewRequestBuilder[id], id);
@@ -2667,6 +3088,44 @@ public class CaptureModule implements CameraModule, PhotoController,
                 updatePreview = true;
                 applyIso(mPreviewRequestBuilder[cameraId]);
                 break;
+            case SettingsManager.KEY_FOCUS_MODE:
+                mUserAFMode = afModeFromSettings();
+                if (mState[cameraId] != STATE_WAITING_TOUCH_FOCUS) {
+                    mControlAFMode = mUserAFMode;
+                }
+                setAFModeToPreview(cameraId, mControlAFMode);
+                return false;
+            case SettingsManager.KEY_ANTIBANDING:
+                updatePreview = true;
+                applyAntibanding(mPreviewRequestBuilder[cameraId]);
+                break;
+            case SettingsManager.KEY_SHARPNESS:
+            case SettingsManager.KEY_CONTRAST:
+            case SettingsManager.KEY_SATURATION:
+            case SettingsManager.KEY_AUTOEXPOSURE:
+            case SettingsManager.KEY_BRIGHTNESS:
+                updatePreview = true;
+                applyVendorParams(mPreviewRequestBuilder[cameraId]);
+                break;
+            case SettingsManager.KEY_TIMER_SOUND:
+                // 仅影响下次倒计时，无需刷新预览
+                return false;
+            case SettingsManager.KEY_POWER_SHUTTER: {
+                ComboPreferences globalPrefs = ComboPreferences.get(mActivity);
+                if (globalPrefs == null) {
+                    globalPrefs = new ComboPreferences(mActivity);
+                }
+                mActivity.initPowerShutter(globalPrefs);
+                return false;
+            }
+            case SettingsManager.KEY_MAX_BRIGHTNESS: {
+                ComboPreferences globalPrefs = ComboPreferences.get(mActivity);
+                if (globalPrefs == null) {
+                    globalPrefs = new ComboPreferences(mActivity);
+                }
+                mActivity.initMaxBrightness(globalPrefs);
+                return false;
+            }
         }
         applyFaceDetect(mPreviewRequestBuilder[cameraId], cameraId);
         return updatePreview;
@@ -2675,7 +3134,7 @@ public class CaptureModule implements CameraModule, PhotoController,
     private void applyZoomAndUpdate(int id) {
         applyZoom(mPreviewRequestBuilder[id], id);
         try {
-            if(id == MONO_ID && !canStartMonoPreview()) {
+            if (isBackCamera() && id == MONO_ID && !canStartMonoPreview()) {
                 mCaptureSession[id].capture(mPreviewRequestBuilder[id]
                         .build(), mCaptureCallback, mCameraHandler);
             } else {
@@ -2831,12 +3290,39 @@ public class CaptureModule implements CameraModule, PhotoController,
     public void triggerFocusAtPoint(float x, float y, int id) {
         Log.d(TAG, "triggerFocusAtPoint " + x + " " + y + " " + id);
         Point p = mUI.getSurfaceViewSize();
+        // CM_AGS_W09: 预览/裁剪区域未就绪时点击对焦会触发 NPE（崩溃）。
+        if (p == null || mCropRegion[id] == null) {
+            Log.w(TAG, "triggerFocusAtPoint: preview not ready, ignore");
+            return;
+        }
         int width = p.x;
         int height = p.y;
         mAFRegions[id] = afaeRectangle(x, y, width, height, 1f, mCropRegion[id]);
         mAERegions[id] = afaeRectangle(x, y, width, height, 1.5f, mCropRegion[id]);
         mCameraHandler.removeMessages(CANCEL_TOUCH_FOCUS, id);
+        // CM_AGS_W09: 固定对焦相机（前摄）不支持 AF，只更新 AE 测光区域，
+        // 保持点击位置测光（自动曝光）生效。
+        if (!mSettingsManager.isAutoFocusRegionSupported(id)) {
+            Log.d(TAG, "triggerFocusAtPoint: no AF support, apply AE metering only");
+            setAEMeteringToPreview(id);
+            return;
+        }
         autoFocusTrigger(id);
+    }
+
+    /** CM_AGS_W09: 仅更新 AE 测光区域并刷新预览（不触发 AF）。 */
+    private void setAEMeteringToPreview(int id) {
+        if (null == mCaptureSession[id] || null == mPreviewRequestBuilder[id]) {
+            Log.w(TAG, "setAEMeteringToPreview: session not ready, ignore");
+            return;
+        }
+        mPreviewRequestBuilder[id].set(CaptureRequest.CONTROL_AE_REGIONS, mAERegions[id]);
+        try {
+            mCaptureSession[id].setRepeatingRequest(mPreviewRequestBuilder[id].build(),
+                    mCaptureCallback, mCameraHandler);
+        } catch (CameraAccessException e) {
+            Log.e(TAG, "setAEMeteringToPreview failed", e);
+        }
     }
 
     private MeteringRectangle[] afaeRectangle(float x, float y, int width, int height,
@@ -3053,6 +3539,10 @@ public class CaptureModule implements CameraModule, PhotoController,
 
     private Size getOptimalPreviewSize(Size pictureSize, Size[] prevSizes, int screenW, int
             screenH) {
+        // 华为 HAL1 shim 可能不提供预览输出尺寸列表。
+        if (prevSizes == null || prevSizes.length == 0) {
+            return pictureSize;
+        }
         if (pictureSize.getWidth() <= screenH && pictureSize.getHeight() <= screenW) {
             return pictureSize;
         }
@@ -3074,6 +3564,10 @@ public class CaptureModule implements CameraModule, PhotoController,
     }
 
     private Size getMaxSizeWithRatio(Size[] sizes, Size reference) {
+        // 华为 HAL1 shim 可能不提供该格式的输出尺寸列表。
+        if (sizes == null || sizes.length == 0) {
+            return reference;
+        }
         float ratio = (float) reference.getWidth() / reference.getHeight();
         for (Size size: sizes) {
             float prevRatio = (float) size.getWidth() / size.getHeight();
@@ -3113,7 +3607,7 @@ public class CaptureModule implements CameraModule, PhotoController,
                     break;
                 case CANCEL_TOUCH_FOCUS:
                     mState[id] = STATE_PREVIEW;
-                    mControlAFMode = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+                    mControlAFMode = mUserAFMode;
                     setAFModeToPreview(id, mControlAFMode);
                     break;
             }

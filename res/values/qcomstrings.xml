@@ -62,8 +62,12 @@
     <string name="pref_camera_skinToneEnhancement_default" translatable="false">disable</string>
 
     <!-- Zero shutter lag-->
+    <!-- AGS-W09 适配：默认关闭 ZSL。华为 HAL 在 ZSL 拍照后 preview 的
+         sensor 实际曝光与 3A 报告值脱节（正常环境 30ms 可达亮度 48，
+         拍照后 100ms/ISO640 只有 22，画面持续偏暗且 AE 到上限）。
+         关闭 ZSL 让拍照走普通 takePicture 路径，避免该状态残留。 -->
     <string name="pref_camera_zsl_title">Zero shutter lag</string>
-    <string name="pref_camera_zsl_default" translatable="false">on</string>
+    <string name="pref_camera_zsl_default" translatable="false">off</string>
 
     <!-- Autofocus zone -->
     <string name="pref_camera_selectablezoneaf_title">Autofocus zone</string>
@@ -140,8 +144,13 @@
     <string name="pref_camera_video_hdr_default" translatable="false">off</string>
 
     <!-- CDS mode-->
+    <!-- AGS-W09 适配：默认关闭 CDS。华为 2019 mm-qcamera-daemon 在前后摄
+         切换后的新 session 上执行 CDS 的 AXI 更新时会踩到无效的 AXI 流
+         索引（iface_util_hw_notify_sof: invalid axi_idx 3，返回 -22），
+         导致预览只出 2 帧后永久冻结（冷启动第一个 session 不受影响）。
+         CDS=off 可避开该更新路径。Video CDS 默认值原本就是 off。 -->
     <string name="pref_camera_cds_title">CDS mode</string>
-    <string name="pref_camera_cds_default" translatable="false">on</string>
+    <string name="pref_camera_cds_default" translatable="false">off</string>
 
     <string name="pref_camera_cds_entry_auto">Auto</string>
 
@@ -316,6 +325,10 @@
     <string name="pref_camera_saturation_title">Saturation</string>
     <string name="pref_camera_saturation_default" translatable="false">5</string>
 
+    <!-- CM_AGS_W09: 亮度（华为 HAL1 brightness-values 0-6） -->
+    <string name="pref_camera_brightness_title">Brightness</string>
+    <string name="pref_camera_brightness_default" translatable="false">3</string>
+
     <string name="pref_camera_saturation_entry_level0">Level 0</string>
     <string name="pref_camera_saturation_entry_level1">Level 1</string>
     <string name="pref_camera_saturation_entry_level2">Level 2</string>
@@ -414,6 +427,12 @@
     <string name="pref_camera_jpegquality_entry_3">85% (super fine)</string>
     <string name="pref_camera_jpegquality_entry_4">95%</string>
     <string name="pref_camera_jpegquality_entry_5">100%</string>
+
+    <!-- Camera2 质量档位文案：Camera2 只有 55/85/100 三档，不能复用
+         HAL1 的 entry_0/1/2（55/65/75），否则显示与实际值错位。 -->
+    <string name="pref_camera2_jpegquality_entry_0">55%</string>
+    <string name="pref_camera2_jpegquality_entry_1">85% (fine)</string>
+    <string name="pref_camera2_jpegquality_entry_2">100%</string>
 
     <!-- Histogram -->
     <string name="pref_camera_histogram_title">Histogram</string>
@@ -551,7 +570,10 @@
     <string name="pref_camera2_camera2_title" translatable="true">Camera2 Mode</string>
     <string name="pref_camera2_camera2_entry_enable" translatable="true">Enable</string>
     <string name="pref_camera2_camera2_entry_disable" translatable="true">Disable</string>
-    <string name="pref_camera2_camera2_default" translatable="false">disable</string>
+    <!-- AGS-W09 适配：默认启用 Camera2（HAL3）拍照模块。官方 HwCamera2 也以
+         Camera2 API 为主；华为 HAL1 的 ZSL 拍照后存在 preview 曝光状态残留
+         （见 HANDOFF），Camera2 路径由 framework 管理 ZSL，可规避该缺陷。 -->
+    <string name="pref_camera2_camera2_default" translatable="false">enable</string>
     <string name="pref_camera2_camera2_value_enable" translatable="false">enable</string>
     <string name="pref_camera2_camera2_value_disable" translatable="false">disable</string>
 

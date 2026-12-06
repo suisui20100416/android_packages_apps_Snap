@@ -324,20 +324,23 @@
     </string-array>
 
     <!-- Camera Preferences focus mode dialog box entries -->
+    <!-- CM_AGS_W09: 仅保留 Camera2 API + 华为 HAL1 都支持的模式。
+         Camera2 没有 infinite 常量（无限远需 LENS_FOCUS_DISTANCE，shim 不支持），
+         fixed 映射为 CONTROL_AF_MODE_OFF。 -->
     <string-array name="pref_camera2_focusmode_entries" translatable="false">
         <item>@string/pref_camera_focusmode_entry_auto</item>
-        <item>@string/pref_camera_focusmode_entry_infinity</item>
-        <item>@string/pref_camera_focusmode_entry_macro</item>
-        <item>@string/pref_camera_focusmode_entry_normal</item>
         <item>@string/pref_camera_focusmode_entry_continuous</item>
+        <item>@string/pref_camera2_focusmode_entry_continuous_video</item>
+        <item>@string/pref_camera_focusmode_entry_macro</item>
+        <item>@string/pref_camera_focusmode_entry_fixed</item>
     </string-array>
 
     <string-array name="pref_camera2_focusmode_entryvalues" translatable="false">
         <item>auto</item>
-        <item>infinity</item>
-        <item>macro</item>
-        <item>normal</item>
         <item>continuous-picture</item>
+        <item>continuous-video</item>
+        <item>macro</item>
+        <item>fixed</item>
     </string-array>
 
     <string-array name="pref_camera2_focusmode_labels" translatable="false">
@@ -422,10 +425,13 @@
     </string-array>
 
     <!-- Camera Preferences JPEG quality dialog box entries -->
+    <!-- CM_AGS_W09: 原实现复用 HAL1 的 entry_0/1/2（55/65/75），
+         与 Camera2 的 entryValues（55/85/100）错位，导致最高档显示为
+         “75%”，用户找不到 100% 质量选项。改用 Camera2 专用文案。 -->
     <string-array name="pref_camera2_jpegquality_entries" translatable="false">
-        <item>@string/pref_camera_jpegquality_entry_0</item>
-        <item>@string/pref_camera_jpegquality_entry_1</item>
-        <item>@string/pref_camera_jpegquality_entry_2</item>
+        <item>@string/pref_camera2_jpegquality_entry_0</item>
+        <item>@string/pref_camera2_jpegquality_entry_1</item>
+        <item>@string/pref_camera2_jpegquality_entry_2</item>
     </string-array>
 
     <string-array name="pref_camera2_jpegquality_entryvalues" translatable="false">
@@ -440,6 +446,42 @@
         <item>20</item>
         <item>6</item>
     </integer-array>
+
+    <!-- CM_AGS_W09: Camera2 防闪烁（华为 HAL1 支持 auto/50hz/60hz/off） -->
+    <string-array name="pref_camera2_antibanding_entries" translatable="false">
+        <item>@string/pref_camera_antibanding_entry_0</item>
+        <item>@string/pref_camera_antibanding_entry_1</item>
+        <item>@string/pref_camera_antibanding_entry_2</item>
+        <item>@string/setting_off</item>
+    </string-array>
+
+    <string-array name="pref_camera2_antibanding_entryvalues" translatable="false">
+        <item>auto</item>
+        <item>50hz</item>
+        <item>60hz</item>
+        <item>off</item>
+    </string-array>
+
+    <!-- CM_AGS_W09: 亮度（华为 HAL1 brightness-values 为 0-6） -->
+    <string-array name="pref_camera2_brightness_entries" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+        <item>6</item>
+    </string-array>
+
+    <string-array name="pref_camera2_brightness_entryvalues" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+        <item>6</item>
+    </string-array>
 
     <!-- Camera Preferences ISO dialog box entries -->
     <string-array name="pref_camera2_iso_entries">

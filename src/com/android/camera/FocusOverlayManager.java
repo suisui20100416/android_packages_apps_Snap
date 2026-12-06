@@ -60,6 +60,10 @@ public class FocusOverlayManager {
     private static final String TAG = "CAM_FocusManager";
 
     private static final int RESET_TOUCH_FOCUS = 0;
+    // 华为 HAL 在弱光下触摸对焦可能耗时数秒。按下快门后若一直等 AF
+    // 回调，快门会长时间无响应（用户连按也无效），这里加拍照超时。
+    private static final int SNAP_AF_TIMEOUT = 1;
+    private static final int SNAP_AF_TIMEOUT_MS = 5000;
 
     public static final float AF_REGION_BOX = 0.2f;
     public static final float AE_REGION_BOX = 0.3f;
@@ -121,6 +125,13 @@ public class FocusOverlayManager {
                 case RESET_TOUCH_FOCUS: {
                     cancelAutoFocus();
                     mListener.startFaceDetection();
+                    break;
+                }
+                case SNAP_AF_TIMEOUT: {
+                    if (mState == STATE_FOCUSING_SNAP_ON_FINISH) {
+                        Log.v(TAG, "Snap AF timeout, capture anyway.");
+                        capture();
+                    }
                     break;
                 }
             }
@@ -249,6 +260,11 @@ public class FocusOverlayManager {
             // already have requested AF for us, so just request capture on
             // focus here.
             mState = STATE_FOCUSING_SNAP_ON_FINISH;
+            // 华为 HAL 的触摸对焦在弱光下可能耗时数秒，不能无限等待 AF
+            // 回调，否则快门长时间无响应；超时后直接拍照。
+            mHandler.removeMessages(SNAP_AF_TIMEOUT);
+            mHandler.sendEmptyMessageDelayed(SNAP_AF_TIMEOUT,
+                    SNAP_AF_TIMEOUT_MS);
         } else if (mState == STATE_IDLE) {
             // We didn't do focus. This can happen if the user press focus key
             // while the snapshot is still in progress. The user probably wants
@@ -266,6 +282,7 @@ public class FocusOverlayManager {
     public void onAutoFocus(boolean focused, boolean shutterButtonPressed) {
         updateFocusDistance();
         if (mState == STATE_FOCUSING_SNAP_ON_FINISH) {
+            mHandler.removeMessages(SNAP_AF_TIMEOUT);
             // Take the picture no matter focus succeeds or fails. No need
             // to play the AF sound if we're about to play the shutter
             // sound.
@@ -447,6 +464,7 @@ public class FocusOverlayManager {
         mListener.cancelAutoFocus();
         mState = STATE_IDLE;
         mHandler.removeMessages(RESET_TOUCH_FOCUS);
+        mHandler.removeMessages(SNAP_AF_TIMEOUT);
     }
 
     private void capture() {
@@ -566,6 +584,7 @@ public class FocusOverlayManager {
 
     public void removeMessages() {
         mHandler.removeMessages(RESET_TOUCH_FOCUS);
+        mHandler.removeMessages(SNAP_AF_TIMEOUT);
     }
 
     public void overrideFocusMode(String focusMode) {
